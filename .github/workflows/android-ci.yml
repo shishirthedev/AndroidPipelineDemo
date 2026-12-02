@@ -4,7 +4,8 @@ on:
   pull_request:
   push:
     branches:
-      - "**"
+      - main
+      - develop
 
 permissions:
   contents: read
@@ -31,8 +32,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
-        run: ./gradlew testDevDebugUnitTest
+      - name: Unit tests, lint and debug build
+        run: ./gradlew testDevDebugUnitTest lintDevDebug assembleDevDebug
 
-      - name: Build debug APK
-        run: ./gradlew assembleDevDebug
+      - name: Upload lint report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-devDebug.html
+          if-no-files-found: ignore

@@ -13,10 +13,34 @@ android {
         applicationId = "com.example.androidpipelinedemo"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        // CI passes these for releases; local builds fall back to the defaults.
+        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 1
+        versionName = System.getenv("VERSION_NAME") ?: "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Populated by CI from repository secrets. Without them, release builds are unsigned.
+    val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val releaseSigning = keystorePath?.let {
+        signingConfigs.create("release") {
+            storeFile = file(it)
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        }
+    }
+
+    flavorDimensions += "environment"
+    productFlavors {
+        create("dev") {
+            dimension = "environment"
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
+        create("prod") {
+            dimension = "environment"
+        }
     }
 
     buildTypes {
@@ -24,6 +48,14 @@ android {
             optimization {
                 enable = false
             }
+            signingConfig = releaseSigning
+        }
+        create("staging") {
+            initWith(getByName("release"))
+            versionNameSuffix = "-staging"
+            matchingFallbacks += "release"
+            // Debug signing keeps local staging builds installable.
+            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

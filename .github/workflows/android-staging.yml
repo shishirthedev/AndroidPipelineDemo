@@ -32,8 +32,27 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Signing with the release key lets testers upgrade between builds in place.
+      - name: Restore release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is not set."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode \
+            > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" \
+            >> "$GITHUB_ENV"
+
       - name: Build staging APK
-        run: ./gradlew assembleProdStagingRelease
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew assembleProdStaging
 
       - name: Set up Firebase credentials
         env:
@@ -45,11 +64,11 @@ jobs:
             >> "$GITHUB_ENV"
 
       - name: Install Firebase CLI
-        run: npm install --global firebase-tools
+        run: npm install --global firebase-tools@13
 
       - name: Distribute to Firebase App Distribution
         run: |
           firebase appdistribution:distribute \
-            app/build/outputs/apk/prodStaging/release/app-prodStaging-release.apk \
+            app/build/outputs/apk/prod/staging/app-prod-staging.apk \
             --app "${{ secrets.FIREBASE_APP_ID }}" \
             --groups "${{ vars.FIREBASE_TESTER_GROUP }}"
