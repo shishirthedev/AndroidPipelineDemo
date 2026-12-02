@@ -62,7 +62,7 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
         run: |
           export VERSION_NAME="${VERSION_NAME#v}"
-          ./gradlew testProdDebugUnitTest assembleProdRelease
+          .github/scripts/gradlew-retry.sh testProdDebugUnitTest assembleProdRelease
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

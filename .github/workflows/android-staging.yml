@@ -52,7 +52,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           VERSION_CODE: ${{ github.run_number }}
-        run: ./gradlew assembleProdStaging
+        run: .github/scripts/gradlew-retry.sh assembleProdStaging
 
       - name: Set up Firebase credentials
         env:
