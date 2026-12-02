@@ -36,8 +36,19 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # A brief repository outage can leave "not found" entries in the restored
+      # Gradle cache. Retry once, bypassing them, only for resolution failures.
       - name: Unit tests, lint and debug build
-        run: ./gradlew testDevDebugUnitTest lintDevDebug assembleDevDebug
+        run: |
+          TASKS="testDevDebugUnitTest lintDevDebug assembleDevDebug"
+          if ! ./gradlew $TASKS 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
+            if grep -qE "Could not (find|resolve)" "$RUNNER_TEMP/gradle.log"; then
+              echo "::warning::Dependency resolution failed; retrying with --refresh-dependencies."
+              ./gradlew $TASKS --refresh-dependencies
+            else
+              exit 1
+            fi
+          fi
 
       - name: Upload lint report
         if: failure()
