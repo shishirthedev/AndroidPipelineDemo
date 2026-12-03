@@ -14,8 +14,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Needs no secrets, so it runs outside the staging environment.
+  checks:
+    name: Unit tests and lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests and lint
+        run: .github/scripts/gradlew-retry.sh testProdDebugUnitTest lintProdStaging
+
+      - name: Upload lint report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-prodStaging.html
+          if-no-files-found: ignore
+
+  # Runs only when the checks pass, so testers never get an untested build.
   distribute-staging:
     name: Build and distribute staging APK
+    needs: checks
     runs-on: ubuntu-latest
     environment: staging
 
@@ -82,13 +113,12 @@ jobs:
       - name: Compute version code
         run: echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
 
-      # Runs alongside CI rather than after it, so gate distribution on tests here.
-      - name: Test and build staging APK
+      - name: Build staging APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: .github/scripts/gradlew-retry.sh testProdDebugUnitTest lintVitalProdStaging assembleProdStaging
+        run: .github/scripts/gradlew-retry.sh assembleProdStaging
 
       - name: Set up Firebase credentials
         env:
