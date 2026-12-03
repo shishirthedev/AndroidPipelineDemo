@@ -52,7 +52,11 @@ android {
         }
         create("staging") {
             initWith(getByName("release"))
-            versionNameSuffix = "-staging"
+            // A separate package keeps staging from replacing the production app.
+            applicationIdSuffix = ".staging"
+            // CI adds the staging build number (1.2.0-staging.7); local builds stay "-staging".
+            versionNameSuffix = "-staging" +
+                (System.getenv("STAGING_BUILD_NUMBER")?.let { ".$it" } ?: "")
             matchingFallbacks += "release"
             // Debug signing keeps local staging builds installable.
             signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
