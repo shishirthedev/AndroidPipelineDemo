@@ -1,3 +1,5 @@
+# Step 3 of the flow: after develop is merged to main, pushing a vX.Y.Z tag on
+# main builds the signed production APK and publishes it as a GitHub Release.
 name: Android Production Release
 
 on:

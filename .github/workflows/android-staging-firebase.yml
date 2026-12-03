@@ -1,4 +1,6 @@
-name: Android Staging Distribution
+# Step 2 of the flow: every merge to develop runs tests and lint, then builds a
+# signed staging APK and sends it to testers through Firebase App Distribution.
+name: Android Staging → Firebase
 
 on:
   push:

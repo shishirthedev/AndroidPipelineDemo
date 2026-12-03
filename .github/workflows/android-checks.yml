@@ -1,4 +1,6 @@
-name: Android CI
+# Step 1 of the flow: every pull request, and every push to develop or main,
+# must pass unit tests, lint and a debug build.
+name: Android Checks (test, lint, build)
 
 on:
   pull_request:
