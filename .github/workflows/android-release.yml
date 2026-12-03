@@ -36,6 +36,16 @@ jobs:
             exit 1
           fi
 
+      - name: Validate secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          .github/scripts/require-env.sh ANDROID_KEYSTORE_BASE64 \
+            ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
@@ -45,18 +55,26 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Opening the keystore here turns a wrong password or alias into a clear
+      # error before the build, instead of a signing failure after the tests.
       - name: Restore release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 secret is not set."
+          keystore="$RUNNER_TEMP/release.keystore"
+          if ! echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64."
             exit 1
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode \
-            > "$RUNNER_TEMP/release.keystore"
-          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" \
-            >> "$GITHUB_ENV"
+          if ! keytool -list -keystore "$keystore" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD \
+              -alias "$ANDROID_KEY_ALIAS" > /dev/null; then
+            echo "::error::Could not open the keystore with ANDROID_KEYSTORE_PASSWORD, or it has no ANDROID_KEY_ALIAS entry."
+            exit 1
+          fi
+          echo "ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
 
       # Epoch minutes only go up, are shared with staging and survive workflow
       # renames, unlike run_number. They stay far below Play's 2,100,000,000 cap.
