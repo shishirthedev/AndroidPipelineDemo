@@ -123,8 +123,9 @@ jobs:
           # ANDROID_KEYSTORE_PATH to configure release signing.
           echo "ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
 
-      # Epoch minutes only go up, are shared with staging and survive workflow
-      # renames, unlike run_number. They stay far below Play's 2,100,000,000 cap.
+      # Epoch minutes only go up and survive workflow renames, unlike run_number,
+      # so users can always upgrade. They stay far below Play's 2,100,000,000 cap.
+      # (Staging uses its own run counter; it is a separate app, so no clash.)
       # app/build.gradle.kts reads VERSION_CODE as the app's versionCode.
       - name: Compute version code
         run: echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"

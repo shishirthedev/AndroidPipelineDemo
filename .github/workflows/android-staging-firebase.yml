@@ -109,6 +109,10 @@ jobs:
       # This is a fresh machine, so download the code again.
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 0 = full history including all tags (the default is only the latest
+          # commit). Needed to find the latest release tag for the version name.
+          fetch-depth: 0
 
       # Fail fast, before spending minutes on a build, if configuration is
       # missing or malformed. Each problem gets a clear error message.
@@ -192,12 +196,25 @@ jobs:
           # reads ANDROID_KEYSTORE_PATH to set up release signing.
           echo "ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
 
-      # Epoch minutes only go up, are shared with release and survive workflow
-      # renames, unlike run_number. They stay far below Play's 2,100,000,000 cap.
-      # `date +%s` = seconds since 1970; `$(( ... / 60 ))` = integer math in bash.
-      # app/build.gradle.kts reads VERSION_CODE as the app's versionCode.
-      - name: Compute version code
-        run: echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
+      # Readable staging version for testers: "<latest release>-staging.<build>",
+      # e.g. 1.2.0-staging.7 = the 7th staging build, after release 1.2.0.
+      # The build number is GitHub's run counter for this workflow (1, 2, 3...),
+      # and it is the version code too. The counter restarts at 1 if this file
+      # is renamed, so keep the file name stable.
+      - name: Compute version name and code
+        run: |
+          # All tags, newest version first (`-v:refname` sorts v1.10.0 above
+          # v1.9.0), keep only vX.Y.Z tags, take the first. Empty if no tags.
+          latest=$(git tag --list 'v*' --sort=-v:refname \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          # Strip the leading "v": v1.2.0 -> 1.2.0.
+          version="${latest#v}"
+          # Later steps (Gradle) read these. `${version:-0.0.0}` uses 0.0.0
+          # until the first release tag exists. GITHUB_RUN_NUMBER is the counter.
+          # app/build.gradle.kts appends "-staging.<STAGING_BUILD_NUMBER>".
+          echo "VERSION_NAME=${version:-0.0.0}" >> "$GITHUB_ENV"
+          echo "STAGING_BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
       # Build the signed staging APK (prod flavor + staging build type).
       # Gradle reads the keystore path (set above) plus these three secrets to
