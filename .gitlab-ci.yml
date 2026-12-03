@@ -1,0 +1,67 @@
+# =============================================================================
+# GITLAB CI for a private GitLab without internet access (runner inside the VPN)
+# -----------------------------------------------------------------------------
+# Same checks as .github/workflows/android-checks.yml: unit tests, lint and a
+# debug build, on every merge request and every push/merge to develop or main.
+# No secrets needed: debug builds are signed with the automatic debug key.
+#
+# One-time setup:
+#   1. Build and push the image:       see ci/android-build.Dockerfile
+#   2. Settings > CI/CD > Variables:
+#        ANDROID_BUILD_IMAGE   your image, e.g. registry.internal/android-build:jdk17-sdk37
+#        MAVEN_MIRROR_URL      internal Maven proxy, e.g. https://nexus.internal/repository/maven-all/
+#        MAVEN_MIRROR_USERNAME / MAVEN_MIRROR_PASSWORD   (masked) only if the mirror needs a login
+#   3. Settings > Merge requests > Merge checks > "Pipelines must succeed"
+#   4. Settings > Repository > Protected branches: main and develop,
+#        "Allowed to push and merge" = No one, "Allowed to merge" = Developers + Maintainers
+# =============================================================================
+
+# Decides when a pipeline is created at all.
+workflow:
+  rules:
+    # Every merge request (opened, or new commits pushed to it).
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Pushes to develop/main, which is what merging an MR does. Feature branches
+    # are checked through their MR only, so they aren't built twice.
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+
+# Default image; override with the ANDROID_BUILD_IMAGE CI/CD variable.
+variables:
+  ANDROID_BUILD_IMAGE: registry.internal/android-build:jdk17-sdk37
+
+checks:
+  # The internal Android build image (JDK 17 + Android SDK + Gradle).
+  image: $ANDROID_BUILD_IMAGE
+  variables:
+    # Keep Gradle's files inside the project folder so GitLab can cache them.
+    GRADLE_USER_HOME: $CI_PROJECT_DIR/.gradle
+  # Reuse downloaded dependencies between pipelines. The cache starts fresh
+  # when the Gradle version or the dependency versions change.
+  cache:
+    key:
+      files:
+        - gradle/wrapper/gradle-wrapper.properties
+        - gradle/libs.versions.toml
+    paths:
+      - .gradle/caches/
+      - .gradle/wrapper/
+  before_script:
+    # Use the Gradle distribution baked into the image instead of downloading
+    # it, unless the cache already has it.
+    - mkdir -p "$GRADLE_USER_HOME"
+    - '[ -d "$GRADLE_USER_HOME/wrapper" ] || cp -r /opt/gradle-home/wrapper "$GRADLE_USER_HOME/"'
+  script:
+    # The same command GitHub runs, plus the init script that sends every
+    # dependency download to the internal Maven mirror.
+    #   testDevDebugUnitTest -> unit tests (app/src/test)
+    #   lintDevDebug         -> Android Lint, fails on error-level issues
+    #   assembleDevDebug     -> debug APK, proves the app compiles
+    - .github/scripts/gradlew-retry.sh --init-script ci/gradle-mirror.init.gradle.kts
+      testDevDebugUnitTest lintDevDebug assembleDevDebug
+  # On failure, keep the reports (lint HTML, test results) for download from
+  # the job page.
+  artifacts:
+    when: on_failure
+    expire_in: 1 week
+    paths:
+      - app/build/reports/
