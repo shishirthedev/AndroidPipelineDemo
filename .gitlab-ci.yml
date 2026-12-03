@@ -1,0 +1,57 @@
+# =============================================================================
+# GITLAB CI for a private GitLab without internet access (runner inside the VPN)
+# -----------------------------------------------------------------------------
+# Same checks as .github/workflows/android-checks.yml: unit tests, lint and a
+# debug build, on every merge request and every push/merge to develop or main.
+# Runs fully offline: JDKs, Android SDK, Gradle and every library are baked
+# into the build image (ci/android-build.Dockerfile), and Gradle runs with
+# --offline, so nothing is downloaded. No secrets needed: debug builds are
+# signed with the automatic debug key.
+#
+# One-time setup:
+#   1. Build the image where the internet is reachable and bring it into the
+#      network (see ci/android-build.Dockerfile), e.g. push it to this
+#      project's Container Registry.
+#   2. Settings > CI/CD > Variables: ANDROID_BUILD_IMAGE = the image's full
+#      name, e.g. gitlab.internal:5050/group/project/android-build:jdk17-sdk37
+#   3. A GitLab Runner with the Docker executor, inside the network.
+#   4. Settings > Merge requests > Merge checks > "Pipelines must succeed"
+#   5. Settings > Repository > Protected branches: main and develop,
+#        "Allowed to push and merge" = No one, "Allowed to merge" = Developers + Maintainers
+#
+# When dependencies change (gradle/libs.versions.toml, AGP, Kotlin, Gradle,
+# compileSdk), rebuild and re-import the image, or this job fails with
+# "No cached version ... available for offline mode".
+# =============================================================================
+
+# Decides when a pipeline is created at all.
+workflow:
+  rules:
+    # Every merge request (opened, or new commits pushed to it).
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Pushes to develop/main, which is what merging an MR does. Feature branches
+    # are checked through their MR only, so they aren't built twice.
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+
+# Default image; override with the ANDROID_BUILD_IMAGE CI/CD variable.
+variables:
+  ANDROID_BUILD_IMAGE: registry.internal/android-build:jdk17-sdk37
+
+checks:
+  # The offline Android build image. It sets GRADLE_USER_HOME to its baked-in
+  # Gradle home, so don't override that variable here.
+  image: $ANDROID_BUILD_IMAGE
+  script:
+    # --offline: use only what is in the image, never the network. A missing
+    # library fails at once with a clear message instead of timing out.
+    #   testDevDebugUnitTest -> unit tests (app/src/test)
+    #   lintDevDebug         -> Android Lint, fails on error-level issues
+    #   assembleDevDebug     -> debug APK, proves the app compiles
+    - ./gradlew --offline testDevDebugUnitTest lintDevDebug assembleDevDebug
+  # On failure, keep the reports (lint HTML, test results) for download from
+  # the job page.
+  artifacts:
+    when: on_failure
+    expire_in: 1 week
+    paths:
+      - app/build/reports/
