@@ -3,7 +3,7 @@ name: Android Production Release
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
   contents: write
@@ -24,8 +24,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify tag is on main
+      # The trigger filter is a glob, so enforce the exact vMAJOR.MINOR.PATCH form here.
+      - name: Verify tag format and that it is on main
         run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} is not in vMAJOR.MINOR.PATCH form."
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not point to a commit on main."
             exit 1
