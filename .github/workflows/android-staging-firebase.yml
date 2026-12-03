@@ -1,62 +1,121 @@
-# Step 2 of the flow: every merge to develop runs tests and lint, then builds a
-# signed staging APK and sends it to testers through Firebase App Distribution.
+# =============================================================================
+# ANDROID STAGING -> FIREBASE — Step 2 of the CI/CD flow
+# -----------------------------------------------------------------------------
+# Purpose : Put every change merged into `develop` in testers' hands.
+# Runs on : every push/merge to `develop`, or manually ("Run workflow" button).
+# Does    : Job 1 `checks`             -> unit tests + full lint
+#           Job 2 `distribute-staging` -> ONLY if job 1 passed: build a signed
+#                                         staging APK and upload it to Firebase
+#                                         App Distribution for the tester group.
+# Result  : testers get an email and install "com.example.androidpipelinedemo.staging",
+#           which sits next to the production app instead of replacing it.
+# Needs   : the `staging` environment (Settings > Environments) with secrets
+#           ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+#           ANDROID_KEY_PASSWORD, FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_APP_ID
+#           and variable FIREBASE_TESTER_GROUP.
+# =============================================================================
+
+# Display name in the GitHub "Actions" tab.
 name: Android Staging → Firebase
 
+# Events that start this workflow.
 on:
+  # A push to `develop`, which is what merging a PR into develop does.
   push:
     branches:
       - develop
+  # Adds a "Run workflow" button in the Actions tab to start it by hand, on a
+  # branch you pick. Note: GitHub only shows the button once this file exists
+  # on the default branch (`main`).
   workflow_dispatch:
 
+# The automatic GITHUB_TOKEN may only read the repository. Firebase uploads use
+# their own service account credentials, not this token.
 permissions:
   contents: read
 
+# Only one staging run at a time across the whole repo (fixed group name).
 concurrency:
   group: android-staging
+  # Never cancel a run that's uploading to testers. If several merges land
+  # quickly, the running build finishes and GitHub keeps only the newest
+  # waiting run (older waiting ones are skipped), so testers get the latest code.
   cancel-in-progress: false
 
 jobs:
-  # Needs no secrets, so it runs outside the staging environment.
+  # ---------------------------------------------------------------------------
+  # JOB 1: the gate. Tests and lint must pass before anything is distributed.
+  # It needs no secrets, so it doesn't use the `staging` environment: test code
+  # never gets access to the signing key.
+  # ---------------------------------------------------------------------------
   checks:
+    # Shown as the first box in the run's graph.
     name: Unit tests and lint
+    # A fresh, temporary Ubuntu machine for this job.
     runs-on: ubuntu-latest
 
     steps:
+      # Download the code at the commit being built.
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Install Java 17 (Temurin), required by Gradle / Android Gradle Plugin 9.
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
+      # Prepare Gradle and restore its download/build cache from `main`.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      #   testProdDebugUnitTest -> unit tests (AGP only creates unit-test tasks
+      #                            for the debug build type, so prodDebug is the
+      #                            closest variant to what we ship)
+      #   lintProdStaging       -> FULL Android Lint on the exact variant we ship
+      #                            (prod flavor + staging build type); any
+      #                            error-level issue fails the job
       - name: Unit tests and lint
         run: .github/scripts/gradlew-retry.sh testProdDebugUnitTest lintProdStaging
 
+      # If tests or lint failed, attach the lint HTML report to the run so you
+      # can download it from the run page ("Artifacts") and see what's wrong.
       - name: Upload lint report
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: lint-report
           path: app/build/reports/lint-results-prodStaging.html
+          # No report exists if the failure was before lint; don't add an error.
           if-no-files-found: ignore
 
-  # Runs only when the checks pass, so testers never get an untested build.
+  # ---------------------------------------------------------------------------
+  # JOB 2: build the signed staging APK and send it to testers.
+  # ---------------------------------------------------------------------------
   distribute-staging:
+    # Shown as the second box in the run's graph.
     name: Build and distribute staging APK
+    # Wait for job 1 and run ONLY if it succeeded. If tests/lint fail, this job
+    # is skipped and nothing reaches testers.
     needs: checks
+    # A new, separate machine: nothing carries over from job 1.
     runs-on: ubuntu-latest
+    # Unlocks the secrets and variables stored under Settings > Environments >
+    # staging, and applies any protection rules set there (e.g. reviewers).
     environment: staging
 
     steps:
+      # This is a fresh machine, so download the code again.
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Fail fast, before spending minutes on a build, if configuration is
+      # missing or malformed. Each problem gets a clear error message.
       - name: Validate secrets
+        # `env:` sets environment variables for this step only.
+        # `${{ secrets.NAME }}` reads an encrypted secret; `${{ vars.NAME }}`
+        # reads a plain variable. GitHub hides secret values as *** in logs.
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -65,26 +124,39 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
           FIREBASE_TESTER_GROUP: ${{ vars.FIREBASE_TESTER_GROUP }}
+        # `run: |` = a multi-line bash script. A missing secret reads as an
+        # empty string, so these checks catch "not set" too.
         run: |
+          # 1) Every listed variable must be non-empty. The script reports ALL
+          #    missing ones at once, then fails the step.
           .github/scripts/require-env.sh ANDROID_KEYSTORE_BASE64 \
             ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD \
             FIREBASE_SERVICE_ACCOUNT_JSON FIREBASE_APP_ID FIREBASE_TESTER_GROUP
+          # 2) The App ID must look like 1:123456789012:android:abc123 .
+          #    `[[ x =~ regex ]]` is bash regex matching; `!` negates it.
+          #    `::error::` makes GitHub show the message as a red annotation.
           if [[ ! "$FIREBASE_APP_ID" =~ ^1:[0-9]+:android:[0-9a-f]+$ ]]; then
             echo "::error::FIREBASE_APP_ID is not an Android app ID (1:<number>:android:<hex>)."
             exit 1
           fi
+          # 3) The service account secret must be valid JSON of a service
+          #    account key: `jq -e` exits non-zero if the expression is false
+          #    or the JSON is invalid. `<<<` feeds the variable to jq's input;
+          #    `> /dev/null 2>&1` hides jq's output so the key never prints.
           if ! jq -e '.type == "service_account" and .client_email and .private_key' \
               <<< "$FIREBASE_SERVICE_ACCOUNT_JSON" > /dev/null 2>&1; then
             echo "::error::FIREBASE_SERVICE_ACCOUNT_JSON is not a service account key JSON file."
             exit 1
           fi
 
+      # Install Java 17 on this machine too.
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
+      # Prepare Gradle and restore the cache.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -97,24 +169,39 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          # $RUNNER_TEMP is a temp folder that is wiped when the job ends, so
+          # the keystore never outlives this run.
           keystore="$RUNNER_TEMP/release.keystore"
+          # The secret holds the keystore file as base64 text (secrets can only
+          # store text); decode it back into the original binary file.
           if ! echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"; then
             echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64."
             exit 1
           fi
+          # Try to open the keystore and find the key alias. `-storepass:env`
+          # makes keytool read the password from that environment variable, so
+          # the password never appears on a command line.
           if ! keytool -list -keystore "$keystore" \
               -storepass:env ANDROID_KEYSTORE_PASSWORD \
               -alias "$ANDROID_KEY_ALIAS" > /dev/null; then
             echo "::error::Could not open the keystore with ANDROID_KEYSTORE_PASSWORD, or it has no ANDROID_KEY_ALIAS entry."
             exit 1
           fi
+          # Appending NAME=value to the file $GITHUB_ENV makes the variable
+          # available to all LATER steps of this job. app/build.gradle.kts
+          # reads ANDROID_KEYSTORE_PATH to set up release signing.
           echo "ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
 
       # Epoch minutes only go up, are shared with release and survive workflow
       # renames, unlike run_number. They stay far below Play's 2,100,000,000 cap.
+      # `date +%s` = seconds since 1970; `$(( ... / 60 ))` = integer math in bash.
+      # app/build.gradle.kts reads VERSION_CODE as the app's versionCode.
       - name: Compute version code
         run: echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
 
+      # Build the signed staging APK (prod flavor + staging build type).
+      # Gradle reads the keystore path (set above) plus these three secrets to
+      # sign it. Output: app/build/outputs/apk/prod/staging/app-prod-staging.apk
       - name: Build staging APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -122,18 +209,30 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: .github/scripts/gradlew-retry.sh assembleProdStaging
 
+      # Give the Firebase CLI its login: write the service account key to a
+      # temp file and point GOOGLE_APPLICATION_CREDENTIALS at it — the standard
+      # variable Google tools read to find a service account key.
       - name: Set up Firebase credentials
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
+          # printf '%s' writes the JSON exactly as stored, with no extra newline.
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" \
             > "$RUNNER_TEMP/firebase-service-account.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" \
             >> "$GITHUB_ENV"
 
+      # Install the Firebase command-line tool (latest 13.x) with npm, which
+      # comes preinstalled on the runner. `--global` puts `firebase` on the PATH.
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@13
 
+      # Upload the APK to Firebase App Distribution. Firebase then emails every
+      # tester in the group with a link to install it.
+      #   first argument -> the APK file to upload
+      #   --app          -> which Firebase app it belongs to (FIREBASE_APP_ID);
+      #                     its package name must match the APK's
+      #   --groups       -> tester group alias(es), e.g. qa-team
       - name: Distribute to Firebase App Distribution
         run: |
           firebase appdistribution:distribute \

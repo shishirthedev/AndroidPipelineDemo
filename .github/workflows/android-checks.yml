@@ -1,50 +1,108 @@
-# Step 1 of the flow: every pull request, and every push to develop or main,
-# must pass unit tests, lint and a debug build.
+# =============================================================================
+# ANDROID CHECKS — Step 1 of the CI/CD flow
+# -----------------------------------------------------------------------------
+# Purpose : The quality gate. Answers "is this code OK?" — it deploys nothing.
+# Runs on : every pull request, and every push/merge to `develop` or `main`.
+# Does    : unit tests -> lint -> debug build, for the `dev` flavor.
+# Flow    : feature PR (this) -> develop (this + staging) -> main (this) -> tag (release)
+# =============================================================================
+
+# Display name shown in the GitHub "Actions" tab and on the PR's checks list.
 name: Android Checks (test, lint, build)
 
+# `on:` lists the events that start this workflow.
 on:
+  # Any pull request, whatever branch it targets. By default GitHub fires this
+  # when a PR is opened, reopened, or gets new commits pushed to it.
   pull_request:
+    # Skip the run when EVERY changed file is Markdown (README, docs):
+    # text-only changes can't break the build. `**` means "any folder depth".
     paths-ignore:
       - "**.md"
+  # Direct pushes, which includes merging a PR into these branches.
   push:
+    # Only these two long-lived branches. Feature branches are checked through
+    # their pull request instead, so they aren't built twice.
     branches:
       - main
       - develop
+    # Same Markdown-only skip as above.
     paths-ignore:
       - "**.md"
 
+# Permissions of the automatic GITHUB_TOKEN for this workflow. `read` only:
+# this workflow just reads the code and never writes to the repository.
 permissions:
   contents: read
 
+# Controls overlapping runs of this workflow.
 concurrency:
+  # Runs with the same group name can't run at the same time. `github.ref` is
+  # the branch (refs/heads/develop) or the PR (refs/pull/12/merge), so each
+  # branch/PR gets its own lane and different PRs still run in parallel.
   group: android-ci-${{ github.ref }}
+  # A new push to the same branch/PR cancels the older, now outdated run,
+  # saving runner minutes.
   cancel-in-progress: true
 
+# A workflow is made of one or more jobs; each job gets its own fresh machine.
 jobs:
+  # Job ID, used internally (e.g. by `needs:`).
   test-and-build:
+    # Job name shown in the UI. This is the name to select when you make the
+    # check "required" in branch protection rules, so keep it stable.
     name: Test and build
+    # A fresh Ubuntu virtual machine from GitHub, deleted after the job. It
+    # comes with the Android SDK, Node.js, jq and git preinstalled.
     runs-on: ubuntu-latest
 
+    # Steps run top to bottom. If one fails, the rest are skipped (unless a
+    # step has an `if:` condition saying otherwise).
     steps:
+      # Downloads the repository's code onto the machine at the exact commit
+      # that triggered the run. `uses:` runs a reusable action; `@v4` is its
+      # major version.
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Installs Java, which Gradle and the Android Gradle Plugin need.
       - name: Set up JDK
         uses: actions/setup-java@v4
+        # `with:` passes inputs to the action.
         with:
+          # Eclipse Temurin: a free, widely used OpenJDK build.
           distribution: temurin
+          # AGP 9 needs at least Java 17. Quoted so YAML treats it as text.
           java-version: "17"
 
+      # Prepares Gradle and caches its downloads (dependencies, the Gradle
+      # distribution, the build cache) between runs, so builds get faster.
+      # The cache is saved only from `main`; other branches reuse it read-only.
+      # It also verifies that gradle/wrapper/gradle-wrapper.jar is genuine.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # The actual checks, in one Gradle invocation:
+      #   testDevDebugUnitTest -> unit tests in app/src/test (runs on the JVM, no device)
+      #   lintDevDebug         -> Android Lint; fails if it finds any error-level issue
+      #   assembleDevDebug     -> builds the debug APK, proving the app compiles
+      # "DevDebug" = the `dev` product flavor + the `debug` build type (see app/build.gradle.kts).
+      # `run:` executes a shell command. Our script wraps ./gradlew and retries once
+      # if a dependency download failed (see .github/scripts/gradlew-retry.sh).
       - name: Unit tests, lint and debug build
         run: .github/scripts/gradlew-retry.sh testDevDebugUnitTest lintDevDebug assembleDevDebug
 
+      # Only when something above failed: attach the lint report to the run so
+      # you can download it from the run's "Artifacts" section and see why.
       - name: Upload lint report
+        # `failure()` is true only if an earlier step in this job failed.
         if: failure()
         uses: actions/upload-artifact@v4
         with:
+          # Name of the downloadable zip on the run page.
           name: lint-report
+          # The HTML report Lint writes for the devDebug variant.
           path: app/build/reports/lint-results-devDebug.html
+          # If the failure happened before lint ran there is no report;
+          # don't turn that into a second error.
           if-no-files-found: ignore

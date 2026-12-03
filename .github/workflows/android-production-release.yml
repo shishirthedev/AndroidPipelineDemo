@@ -1,43 +1,78 @@
-# Step 3 of the flow: after develop is merged to main, pushing a vX.Y.Z tag on
-# main builds the signed production APK and publishes it as a GitHub Release.
+# =============================================================================
+# ANDROID PRODUCTION RELEASE — Step 3 of the CI/CD flow
+# -----------------------------------------------------------------------------
+# Purpose : Ship a version. Merging to `main` does NOT release; a tag does.
+# Runs on : pushing a version tag like v1.4.2 that points to a commit on `main`:
+#             git checkout main && git pull
+#             git tag v1.4.2 && git push origin v1.4.2
+# Does    : verify tag -> validate secrets -> unit tests -> signed production
+#           APK -> GitHub Release (with the APK attached and generated notes).
+# Needs   : the `production` environment (Settings > Environments) with secrets
+#           ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+#           ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
+# =============================================================================
+
+# Display name in the GitHub "Actions" tab.
 name: Android Production Release
 
 on:
   push:
+    # Only tag pushes start this workflow — pushing branches never does.
     tags:
+      # GitHub's glob filter (not a full regex): "v", digits, ".", digits,
+      # ".", digits — e.g. v1.4.2. Tags like v1.2, vtest or v1.2.3-rc1 are
+      # ignored. The exact format is enforced again in the first step below.
       - "v[0-9]+.[0-9]+.[0-9]+"
 
+# `write` is needed so the automatic GITHUB_TOKEN can create the GitHub Release.
 permissions:
   contents: write
 
 concurrency:
+  # One lane per tag (github.ref = refs/tags/v1.4.2): two different versions
+  # can build in parallel, but the same tag never runs twice at once.
   group: android-release-${{ github.ref }}
+  # Never cancel a release halfway through.
   cancel-in-progress: false
 
 jobs:
   build-release:
     name: Build and publish production APK
+    # A fresh, temporary Ubuntu machine.
     runs-on: ubuntu-latest
+    # Unlocks the secrets stored under Settings > Environments > production,
+    # and applies its protection rules (e.g. required reviewers, which pause
+    # the job until someone approves).
     environment: production
 
     steps:
+      # Download the code at the tagged commit.
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          # 0 = full history and all branches (the default is only the latest
+          # commit). Needed so the next step can check the commit is on main.
           fetch-depth: 0
 
       # The trigger filter is a glob, so enforce the exact vMAJOR.MINOR.PATCH form here.
       - name: Verify tag format and that it is on main
         run: |
+          # GITHUB_REF_NAME is the tag name, e.g. v1.4.2. Bash regex: `^`/`$`
+          # anchor the whole string, `\.` is a literal dot, `[0-9]+` = digits.
           if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Tag ${GITHUB_REF_NAME} is not in vMAJOR.MINOR.PATCH form."
             exit 1
           fi
+          # GITHUB_SHA is the tagged commit. `git merge-base --is-ancestor A B`
+          # succeeds only if A is part of B's history — i.e. the commit has
+          # been merged to main. This blocks releasing untested branch code.
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not point to a commit on main."
             exit 1
           fi
 
+      # Fail fast with a clear message if any signing secret is missing.
+      # `${{ secrets.NAME }}` reads an encrypted secret (masked as *** in logs).
       - name: Validate secrets
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -45,15 +80,18 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          # Reports every empty variable at once, then fails the step.
           .github/scripts/require-env.sh ANDROID_KEYSTORE_BASE64 \
             ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
 
+      # Install Java 17 (Temurin), required by Gradle / Android Gradle Plugin 9.
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
+      # Prepare Gradle and restore its download/build cache from `main`.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -65,52 +103,79 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          # Temp folder wiped at the end of the job.
           keystore="$RUNNER_TEMP/release.keystore"
+          # Secrets store text only, so the keystore is saved as base64;
+          # decode it back into the binary keystore file.
           if ! echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"; then
             echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64."
             exit 1
           fi
+          # Open the keystore and look up the alias; `-storepass:env` reads
+          # the password from the environment variable, never the command line.
           if ! keytool -list -keystore "$keystore" \
               -storepass:env ANDROID_KEYSTORE_PASSWORD \
               -alias "$ANDROID_KEY_ALIAS" > /dev/null; then
             echo "::error::Could not open the keystore with ANDROID_KEYSTORE_PASSWORD, or it has no ANDROID_KEY_ALIAS entry."
             exit 1
           fi
+          # Make the path available to later steps; app/build.gradle.kts reads
+          # ANDROID_KEYSTORE_PATH to configure release signing.
           echo "ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
 
       # Epoch minutes only go up, are shared with staging and survive workflow
       # renames, unlike run_number. They stay far below Play's 2,100,000,000 cap.
+      # app/build.gradle.kts reads VERSION_CODE as the app's versionCode.
       - name: Compute version code
         run: echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
 
+      # Run the unit tests, then build the signed production APK
+      # (prod flavor + release build type).
+      # Output: app/build/outputs/apk/prod/release/app-prod-release.apk
       - name: Test and build signed production APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # github.ref_name = the tag, e.g. v1.4.2.
           VERSION_NAME: ${{ github.ref_name }}
         run: |
+          # `${VAR#v}` removes a leading "v": v1.4.2 -> 1.4.2, which
+          # app/build.gradle.kts uses as the app's versionName.
           export VERSION_NAME="${VERSION_NAME#v}"
           .github/scripts/gradlew-retry.sh testProdDebugUnitTest assembleProdRelease
 
+      # Attach the APK to the workflow run (downloadable from the run page,
+      # kept for 90 days by default).
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
+          # e.g. production-apk-v1.4.2
           name: production-apk-${{ github.ref_name }}
           path: app/build/outputs/apk/prod/release/app-prod-release.apk
+          # A missing APK means signing silently didn't happen (Gradle names
+          # unsigned builds "...-unsigned.apk"), so fail loudly.
           if-no-files-found: error
+          # On a re-run, replace the artifact the earlier attempt uploaded
+          # instead of failing on the duplicate name.
           overwrite: true
 
       # Re-running the workflow replaces the APK instead of failing on the
       # release that the previous attempt already created.
       - name: Create or update GitHub Release
         env:
+          # `gh` (GitHub's CLI, preinstalled) authenticates with GH_TOKEN.
+          # github.token is the automatic GITHUB_TOKEN (contents: write above).
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           APK: app/build/outputs/apk/prod/release/app-prod-release.apk
         run: |
+          # `gh release view` succeeds if a release for this tag already exists.
           if gh release view "$TAG" > /dev/null 2>&1; then
+            # Exists (re-run): upload the APK, `--clobber` replaces the old one.
             gh release upload "$TAG" "$APK" --clobber
           else
+            # New: create the release with the APK attached. `--generate-notes`
+            # writes release notes from the PRs merged since the previous tag.
             gh release create "$TAG" "$APK" --title "$TAG" --generate-notes
           fi
