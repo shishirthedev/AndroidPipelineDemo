@@ -46,12 +46,16 @@ jobs:
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" \
             >> "$GITHUB_ENV"
 
+      # Epoch minutes only go up, are shared with release and survive workflow
+      # renames, unlike run_number. They stay far below Play's 2,100,000,000 cap.
+      - name: Compute version code
+        run: echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
+
       - name: Build staging APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          VERSION_CODE: ${{ github.run_number }}
         run: .github/scripts/gradlew-retry.sh assembleProdStaging
 
       - name: Set up Firebase credentials
