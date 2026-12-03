@@ -1,0 +1,11 @@
+# Keeps the Docker build context (see ci/android-build.Dockerfile) small and
+# free of machine-specific or secret files.
+.git
+.gradle
+.idea
+.kotlin
+**/build
+# Holds this machine's sdk.dir, which would override ANDROID_HOME in the image.
+local.properties
+*.keystore
+*.jks
