@@ -51,12 +51,13 @@ jobs:
       - name: Compute version code
         run: echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
 
-      - name: Build staging APK
+      # Runs alongside CI rather than after it, so gate distribution on tests here.
+      - name: Test and build staging APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: .github/scripts/gradlew-retry.sh assembleProdStaging
+        run: .github/scripts/gradlew-retry.sh testProdDebugUnitTest lintVitalProdStaging assembleProdStaging
 
       - name: Set up Firebase credentials
         env:
