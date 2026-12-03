@@ -79,6 +79,7 @@ jobs:
           name: production-apk-${{ github.ref_name }}
           path: app/build/outputs/apk/prod/release/app-prod-release.apk
           if-no-files-found: error
+          overwrite: true
 
       # Re-running the workflow replaces the APK instead of failing on the
       # release that the previous attempt already created.
