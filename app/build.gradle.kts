@@ -52,6 +52,8 @@ android {
         }
         create("staging") {
             initWith(getByName("release"))
+            // A separate package keeps staging from replacing the production app.
+            applicationIdSuffix = ".staging"
             versionNameSuffix = "-staging"
             matchingFallbacks += "release"
             // Debug signing keeps local staging builds installable.
